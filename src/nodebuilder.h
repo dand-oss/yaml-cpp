@@ -8,12 +8,13 @@
 #endif
 
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 #include "yaml-cpp/anchor.h"
 #include "yaml-cpp/emitterstyle.h"
 #include "yaml-cpp/eventhandler.h"
+#include "yaml-cpp/node/parse.h"
 #include "yaml-cpp/node/ptr.h"
 
 namespace YAML {
@@ -26,9 +27,13 @@ struct Mark;
 namespace YAML {
 class Node;
 
+constexpr DuplicateKeyPolicy DefaultDuplicateKeyPolicy =
+    DuplicateKeyPolicy::KeepLast;
+
 class NodeBuilder : public EventHandler {
  public:
-  NodeBuilder();
+  explicit NodeBuilder(DuplicateKeyPolicy duplicateKeyPolicy =
+                           DefaultDuplicateKeyPolicy);
   NodeBuilder(const NodeBuilder&) = delete;
   NodeBuilder(NodeBuilder&&) = delete;
   NodeBuilder& operator=(const NodeBuilder&) = delete;
@@ -58,7 +63,7 @@ class NodeBuilder : public EventHandler {
   void Push(detail::node& node);
   void Pop();
   void RegisterAnchor(anchor_t anchor, detail::node& node);
-  void CheckUniqueKey(const detail::node& map, const detail::node& key);
+  detail::node* TrackMapKey(detail::node& key);
 
  private:
   detail::shared_memory_holder m_pMemory;
@@ -72,8 +77,10 @@ class NodeBuilder : public EventHandler {
   std::vector<PushedKey> m_keys;
   std::size_t m_mapDepth;
 
-  // Scalar keys of each open map, indexed by depth.
-  std::vector<std::unordered_set<std::string>> m_mapKeys;
+  // Scalar keys of each open map, indexed by depth and mapped to the node
+  // retained for each key.
+  std::vector<std::unordered_map<std::string, detail::node*>> m_mapKeys;
+  DuplicateKeyPolicy m_duplicateKeyPolicy;
 };
 }  // namespace YAML
 

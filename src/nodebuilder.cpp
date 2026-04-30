@@ -10,14 +10,15 @@
 namespace YAML {
 struct Mark;
 
-NodeBuilder::NodeBuilder()
+NodeBuilder::NodeBuilder(DuplicateKeyPolicy duplicateKeyPolicy)
     : m_pMemory(std::make_shared<detail::memory_holder>()),
       m_pRoot(nullptr),
       m_stack{},
       m_anchors{},
       m_keys{},
       m_mapDepth(0),
-      m_mapKeys{} {
+      m_mapKeys{},
+      m_duplicateKeyPolicy(duplicateKeyPolicy) {
   m_anchors.push_back(nullptr);  // since the anchors start at 1
 }
 
@@ -78,9 +79,10 @@ void NodeBuilder::OnMapStart(const Mark& mark, const std::string& tag,
 void NodeBuilder::OnMapEnd() {
   assert(m_mapDepth > 0);
   m_mapDepth--;
-  std::unordered_set<std::string>& keys = m_mapKeys[m_mapDepth];
+  std::unordered_map<std::string, detail::node*>& keys =
+      m_mapKeys[m_mapDepth];
   if (!keys.empty())
-    std::unordered_set<std::string>().swap(keys);
+    std::unordered_map<std::string, detail::node*>().swap(keys);
   Pop();
 }
 
@@ -121,8 +123,25 @@ void NodeBuilder::Pop() {
     assert(!m_keys.empty());
     PushedKey& key = m_keys.back();
     if (key.second) {
-      CheckUniqueKey(collection, *key.first);
-      collection.insert(*key.first, node, m_pMemory);
+      detail::node* priorKey = TrackMapKey(*key.first);
+      if (!priorKey) {
+        collection.insert(*key.first, node, m_pMemory);
+      } else {
+        switch (m_duplicateKeyPolicy) {
+          case DuplicateKeyPolicy::Throw:
+            throw NonUniqueMapKey(collection.mark(), *key.first);
+          case DuplicateKeyPolicy::KeepFirst:
+            break;
+          case DuplicateKeyPolicy::KeepLast:
+            // Removing by key-node identity also clears any undefined-pair
+            // entry.
+            collection.remove(*priorKey, m_pMemory);
+            // The next duplicate must remove the key node inserted below.
+            m_mapKeys[m_mapDepth - 1][key.first->scalar()] = key.first;
+            collection.insert(*key.first, node, m_pMemory);
+            break;
+        }
+      }
       m_keys.pop_back();
     } else {
       key.second = true;
@@ -133,14 +152,15 @@ void NodeBuilder::Pop() {
   }
 }
 
-void NodeBuilder::CheckUniqueKey(const detail::node& map,
-                                 const detail::node& key) {
+detail::node* NodeBuilder::TrackMapKey(detail::node& key) {
   const std::string& scalar = key.scalar();
   if (scalar.empty())
-    return;
+    return nullptr;
 
-  if (!m_mapKeys[m_mapDepth - 1].insert(scalar).second)
-    throw NonUniqueMapKey(map.mark(), key);
+  std::unordered_map<std::string, detail::node*>& keys =
+      m_mapKeys[m_mapDepth - 1];
+  auto result = keys.emplace(scalar, &key);
+  return result.second ? nullptr : result.first->second;
 }
 
 void NodeBuilder::RegisterAnchor(anchor_t anchor, detail::node& node) {

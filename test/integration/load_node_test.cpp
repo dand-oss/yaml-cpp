@@ -543,8 +543,34 @@ TEST(LoadNodeTest, IncorrectSeqEnd) {
   EXPECT_THROW(Load("[foo]_bar"), ParserException);
 }
 
-TEST(LoadNodeTest, NonUniqueMapKey) {
-  EXPECT_THROW(Load("{a: A, b: B, a: A}"), NonUniqueMapKey);
+TEST(LoadNodeTest, DuplicateMapKeyDefaultsToKeepLast) {
+  Node node = Load("{a: A, b: B, a: C, a: D}");
+  EXPECT_EQ("D", node["a"].as<std::string>());
+  EXPECT_EQ(2, node.size());
+
+  // Replacement appends the new pair, preserving last-occurrence order.
+  std::string order;
+  for (const auto& kv : node) {
+    order += kv.first.as<std::string>();
+  }
+  EXPECT_EQ("ba", order);
+}
+
+TEST(LoadNodeTest, DuplicateMapKeyCanKeepFirst) {
+  Node node = Load("{a: A, b: B, a: C}", DuplicateKeyPolicy::KeepFirst);
+  EXPECT_EQ("A", node["a"].as<std::string>());
+  EXPECT_EQ(2, node.size());
+
+  std::string order;
+  for (const auto& kv : node) {
+    order += kv.first.as<std::string>();
+  }
+  EXPECT_EQ("ab", order);
+}
+
+TEST(LoadNodeTest, DuplicateMapKeyCanThrow) {
+  EXPECT_THROW(Load("{a: A, b: B, a: C}", DuplicateKeyPolicy::Throw),
+               NonUniqueMapKey);
 }
 
 namespace {
@@ -567,10 +593,14 @@ TEST(LoadNodeTest, NonUniqueMapKeyInLargeMap) {
   for (int size : {1, 15, 16, 17, 40, 1000}) {
     const std::string map = BlockMapWithKeys(size);
     const std::string last = "k" + std::to_string(size - 1);
-    EXPECT_NO_THROW(Load(map));
-    EXPECT_THROW(Load(map + "k0: x\n"), NonUniqueMapKey);
-    EXPECT_THROW(Load(map + last + ": x\n"), NonUniqueMapKey);
-    EXPECT_THROW(Load(map + "new: x\n" + last + ": x\n"), NonUniqueMapKey);
+    EXPECT_NO_THROW(Load(map, DuplicateKeyPolicy::Throw));
+    EXPECT_THROW(Load(map + "k0: x\n", DuplicateKeyPolicy::Throw),
+                 NonUniqueMapKey);
+    EXPECT_THROW(Load(map + last + ": x\n", DuplicateKeyPolicy::Throw),
+                 NonUniqueMapKey);
+    EXPECT_THROW(Load(map + "new: x\n" + last + ": x\n",
+                      DuplicateKeyPolicy::Throw),
+                 NonUniqueMapKey);
   }
 }
 
@@ -587,24 +617,32 @@ TEST(LoadNodeTest, LargeMapKeepsKeyOrder) {
 
 TEST(LoadNodeTest, NonUniqueMapKeyIsCheckedPerMap) {
   const std::string big = FlowMapWithKeys(40);
-  EXPECT_NO_THROW(Load("[" + big + ", " + big + ", {k0: a, k39: b}]"));
-  EXPECT_NO_THROW(Load("{k0: " + big + ", k1: " + big + "}"));
-  EXPECT_THROW(Load("{k0: " + big + ", k1: 1, k0: 2}"), NonUniqueMapKey);
-  EXPECT_THROW(Load("[{k0: {k0: 1, k0: 2}}]"), NonUniqueMapKey);
-  EXPECT_THROW(Load("{a: " + big.substr(0, big.size() - 1) + ", k7: x}}"),
+  EXPECT_NO_THROW(Load("[" + big + ", " + big + ", {k0: a, k39: b}]",
+                       DuplicateKeyPolicy::Throw));
+  EXPECT_NO_THROW(Load("{k0: " + big + ", k1: " + big + "}",
+                       DuplicateKeyPolicy::Throw));
+  EXPECT_THROW(Load("{k0: " + big + ", k1: 1, k0: 2}",
+                    DuplicateKeyPolicy::Throw),
+               NonUniqueMapKey);
+  EXPECT_THROW(Load("[{k0: {k0: 1, k0: 2}}]", DuplicateKeyPolicy::Throw),
+               NonUniqueMapKey);
+  EXPECT_THROW(Load("{a: " + big.substr(0, big.size() - 1) + ", k7: x}}",
+                    DuplicateKeyPolicy::Throw),
                NonUniqueMapKey);
 }
 
 TEST(LoadNodeTest, NonUniqueMapKeyThroughAlias) {
-  EXPECT_THROW(Load("[&x a, {*x : 1, a: 2}]"), NonUniqueMapKey);
-  EXPECT_THROW(Load("[&x a, {a: 1, *x : 2}]"), NonUniqueMapKey);
+  EXPECT_THROW(Load("[&x a, {*x : 1, a: 2}]", DuplicateKeyPolicy::Throw),
+               NonUniqueMapKey);
+  EXPECT_THROW(Load("[&x a, {a: 1, *x : 2}]", DuplicateKeyPolicy::Throw),
+               NonUniqueMapKey);
 }
 
 TEST(LoadNodeTest, NonUniqueMapKeyReportsMapMark) {
   const std::string yaml = "a: 1\nb:\n" + BlockMapWithKeys(20, "  ");
   const Mark mark = Load(yaml)["b"].Mark();
   try {
-    Load(yaml + "  k3: x\n");
+    Load(yaml + "  k3: x\n", DuplicateKeyPolicy::Throw);
     FAIL() << "expected NonUniqueMapKey";
   } catch (const NonUniqueMapKey& e) {
     EXPECT_EQ(mark.pos, e.mark.pos);
